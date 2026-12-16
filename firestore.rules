@@ -1,0 +1,528 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerified() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTheme(theme) {
+      return theme is string && theme in ['light', 'dark', 'system'];
+    }
+
+    function isBootstrapAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'shivaaydon9819@gmail.com';
+    }
+
+    function isCmsAdmin() {
+      return isBootstrapAdmin()
+        || (
+          isVerified()
+          && exists(/databases/$(database)/documents/cms_roles/$(request.auth.uid))
+          && get(/databases/$(database)/documents/cms_roles/$(request.auth.uid)).data.role == 'administrator'
+        );
+    }
+
+    function isCwmManager() {
+      return isCmsAdmin()
+        || (
+          isVerified()
+          && exists(/databases/$(database)/documents/cms_roles/$(request.auth.uid))
+          && get(/databases/$(database)/documents/cms_roles/$(request.auth.uid)).data.role == 'content_writer_manager'
+        );
+    }
+
+    function isCmsReviewer() {
+      return isBootstrapAdmin()
+        || (
+          isVerified()
+          && exists(/databases/$(database)/documents/cms_roles/$(request.auth.uid))
+          && get(/databases/$(database)/documents/cms_roles/$(request.auth.uid)).data.role in ['administrator', 'content_writer_manager', 'editor']
+        );
+    }
+
+    function isCmsAuthor() {
+      return isVerified()
+        && exists(/databases/$(database)/documents/cms_roles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/cms_roles/$(request.auth.uid)).data.role == 'author';
+    }
+
+    function canAuthorCms() {
+      return isBootstrapAdmin()
+        || (
+          isVerified()
+          && exists(/databases/$(database)/documents/cms_roles/$(request.auth.uid))
+          && get(/databases/$(database)/documents/cms_roles/$(request.auth.uid)).data.role in ['administrator', 'content_writer_manager', 'editor', 'author', 'content_writer', 'contributor']
+        );
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'themePreference',
+          'notifyNewPosts', 'notifyVacancies', 'notifyResults', 'notifyExamRoutines',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'themePreference',
+          'notifyNewPosts', 'notifyVacancies', 'notifyResults', 'notifyExamRoutines',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && isValidTheme(data.themePreference)
+        && data.notifyNewPosts is bool
+        && data.notifyVacancies is bool
+        && data.notifyResults is bool
+        && data.notifyExamRoutines is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data, userId, bookmarkId) {
+      return data.keys().hasAll([
+          'ownerId', 'postId', 'title', 'slug', 'link',
+          'categoryName', 'publishedDate', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'postId', 'title', 'slug', 'link', 'excerpt',
+          'categoryName', 'publishedDate', 'featuredImage', 'createdAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.postId is string
+        && data.postId == bookmarkId
+        && data.postId.size() >= 1 && data.postId.size() <= 20
+        && data.postId.matches('^[0-9]+$')
+        && data.title is string
+        && data.title.size() >= 1 && data.title.size() <= 300
+        && data.slug is string
+        && data.slug.size() >= 1 && data.slug.size() <= 240
+        && data.link is string
+        && data.link.size() >= 10 && data.link.size() <= 500
+        && data.link.matches('^https://(www\\.)?shivapaswan\\.com\\.np/.*$')
+        && (!('excerpt' in data) || (data.excerpt is string && data.excerpt.size() <= 1000))
+        && data.categoryName is string
+        && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && data.publishedDate is string
+        && data.publishedDate.size() >= 4 && data.publishedDate.size() <= 40
+        && (!('featuredImage' in data) || (data.featuredImage is string && data.featuredImage.size() <= 500))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCmsRole(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role is string && data.role in ['administrator', 'content_writer_manager', 'editor', 'author', 'content_writer', 'contributor', 'subscriber']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCmsArticle(data, articleId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'authorName', 'authorEmail', 'title', 'contentHtml',
+          'excerpt', 'status', 'categoryIds', 'tagNames', 'revision',
+          'wordCount', 'charCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'authorName', 'authorEmail', 'wpPostId',
+          'title', 'contentHtml', 'excerpt', 'status', 'scheduledAt',
+          'featuredMediaId', 'featuredImageUrl', 'categoryIds', 'tagNames',
+          'seoTitle', 'seoDescription', 'focusKeyword', 'canonicalUrl',
+          'ogTitle', 'ogDescription', 'ogImageUrl', 'rejectionReason',
+          'editorialComments', 'reviewerId', 'revision', 'wordCount',
+          'charCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == articleId && isValidId(data.id)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 160
+        && (!('wpPostId' in data) || (data.wpPostId is int && data.wpPostId >= 0))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.contentHtml is string && data.contentHtml.size() <= 200000
+        && data.excerpt is string && data.excerpt.size() <= 1200
+        && data.status is string && data.status in ['draft', 'pending', 'published', 'rejected', 'scheduled', 'private']
+        && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 40))
+        && (!('featuredMediaId' in data) || (data.featuredMediaId is string && data.featuredMediaId.size() <= 128))
+        && (!('featuredImageUrl' in data) || (data.featuredImageUrl is string && data.featuredImageUrl.size() <= 600))
+        && data.categoryIds is list && data.categoryIds.size() <= 10
+        && (data.categoryIds.size() == 0 || data.categoryIds[0] is int)
+        && data.tagNames is list && data.tagNames.size() <= 15
+        && (data.tagNames.size() == 0 || data.tagNames[0] is string)
+        && (!('seoTitle' in data) || (data.seoTitle is string && data.seoTitle.size() <= 160))
+        && (!('seoDescription' in data) || (data.seoDescription is string && data.seoDescription.size() <= 320))
+        && (!('focusKeyword' in data) || (data.focusKeyword is string && data.focusKeyword.size() <= 120))
+        && (!('canonicalUrl' in data) || (data.canonicalUrl is string && data.canonicalUrl.size() <= 500))
+        && (!('ogTitle' in data) || (data.ogTitle is string && data.ogTitle.size() <= 160))
+        && (!('ogDescription' in data) || (data.ogDescription is string && data.ogDescription.size() <= 320))
+        && (!('ogImageUrl' in data) || (data.ogImageUrl is string && data.ogImageUrl.size() <= 600))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 1000))
+        && (!('editorialComments' in data) || (data.editorialComments is list && data.editorialComments.size() <= 25 && (data.editorialComments.size() == 0 || data.editorialComments[0] is map)))
+        && (!('reviewerId' in data) || (data.reviewerId is string && data.reviewerId.size() <= 128))
+        && data.revision is int && data.revision >= 1 && data.revision <= 100000
+        && data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 100000
+        && data.charCount is int && data.charCount >= 0 && data.charCount <= 500000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCmsMedia(data, mediaId) {
+      return data.keys().hasAll(['id', 'ownerId', 'url', 'title', 'altText', 'caption', 'mimeType', 'sizeBytes', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'wpMediaId', 'url', 'title', 'altText', 'caption', 'mimeType', 'sizeBytes', 'createdAt'])
+        && data.id is string && data.id == mediaId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && (!('wpMediaId' in data) || (data.wpMediaId is int && data.wpMediaId >= 0))
+        && data.url is string && data.url.size() >= 4 && data.url.size() <= 600
+        && (data.url.matches('^https://.*') || data.url.matches('^/api/cms/media/file/.*$'))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.altText is string && data.altText.size() <= 250
+        && data.caption is string && data.caption.size() <= 350
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+        && data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 5242880
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCmsNotification(data, notifId) {
+      return data.keys().hasAll(['id', 'recipientUid', 'targetRole', 'type', 'articleId', 'articleTitle', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'targetRole', 'type', 'articleId', 'articleTitle', 'message', 'read', 'createdAt'])
+        && data.id is string && data.id == notifId && isValidId(data.id)
+        && data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128
+        && data.targetRole is string && data.targetRole in ['author', 'reviewer']
+        && data.type is string && data.type in ['submitted', 'approved', 'rejected', 'published', 'needs_revision', 'editorial_comment', 'draft_reminder']
+        && data.articleId is string && isValidId(data.articleId)
+        && data.articleTitle is string && data.articleTitle.size() >= 1 && data.articleTitle.size() <= 300
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCmsAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.actorRole is string && data.actorRole in ['administrator', 'content_writer_manager', 'editor', 'author', 'content_writer', 'contributor', 'subscriber']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.targetType is string && data.targetType in ['article', 'media', 'role', 'wp_connection', 'notification']
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    // Owner-Only Private User Profile & Preferences
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['themePreference', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'notifyNewPosts', 'notifyVacancies', 'notifyResults', 'notifyExamRoutines', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'photoURL', 'themePreference',
+            'notifyNewPosts', 'notifyVacancies', 'notifyResults', 'notifyExamRoutines', 'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+
+      // Synced Article Bookmarks
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(userId)
+          && isValidId(bookmarkId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(bookmarkId)
+          && isOwner(userId)
+          && isValidBookmark(incoming(), userId, bookmarkId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId)
+          && isValidId(bookmarkId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // CMS RBAC Role Assignments (New users start as Subscriber; Admin & CWM Manager manage non-admin roles)
+    match /cms_roles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isCwmManager());
+      allow list: if isCwmManager();
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidCmsRole(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrapAdmin() && request.auth.uid == userId && incoming().role == 'administrator' && incoming().assignedBy == request.auth.uid) ||
+          (isCmsAdmin() && incoming().assignedBy == request.auth.uid) ||
+          (isCwmManager() && incoming().role != 'administrator' && incoming().assignedBy == request.auth.uid) ||
+          (request.auth.uid == userId && incoming().role == 'subscriber' && incoming().assignedBy == request.auth.uid)
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidCmsRole(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'assignedBy', 'updatedAt'])
+        && (
+          isCmsAdmin() ||
+          (isCwmManager() && existing().role != 'administrator' && incoming().role != 'administrator')
+        );
+
+      allow delete: if isValidId(userId) && isCmsAdmin() && userId != request.auth.uid;
+    }
+
+    // CMS Articles, Drafts & Editorial Review Submissions (Subscribers blocked from authoring)
+    match /cms_articles/{articleId} {
+      allow get: if isValidId(articleId) && isVerified() && (
+        existing().ownerId == request.auth.uid || isCmsReviewer()
+      );
+
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCmsReviewer()
+      );
+
+      allow create: if isValidId(articleId)
+        && isVerified()
+        && isValidCmsArticle(incoming(), articleId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().revision == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isCmsReviewer() ||
+          (
+            isCmsAuthor() &&
+            incoming().status in ['draft', 'pending', 'published'] &&
+            !('rejectionReason' in incoming()) &&
+            !('reviewerId' in incoming())
+          ) ||
+          (
+            canAuthorCms() &&
+            incoming().status in ['draft', 'pending'] &&
+            !('rejectionReason' in incoming()) &&
+            !('reviewerId' in incoming())
+          )
+        );
+
+      allow update: if isValidId(articleId)
+        && isVerified()
+        && isValidCmsArticle(incoming(), articleId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().revision == existing().revision + 1
+        && (
+          (
+            isCmsReviewer() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'wpPostId', 'title', 'contentHtml', 'excerpt', 'status', 'scheduledAt',
+              'featuredMediaId', 'featuredImageUrl', 'categoryIds', 'tagNames',
+              'seoTitle', 'seoDescription', 'focusKeyword', 'canonicalUrl',
+              'ogTitle', 'ogDescription', 'ogImageUrl', 'rejectionReason',
+              'editorialComments', 'reviewerId', 'revision', 'wordCount', 'charCount', 'updatedAt'
+            ])
+          ) ||
+          (
+            isCmsAuthor() &&
+            existing().ownerId == request.auth.uid &&
+            existing().status in ['draft', 'pending', 'rejected', 'published'] &&
+            incoming().status in ['draft', 'pending', 'published'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'wpPostId', 'title', 'contentHtml', 'excerpt', 'status',
+              'featuredMediaId', 'featuredImageUrl', 'categoryIds', 'tagNames',
+              'seoTitle', 'seoDescription', 'focusKeyword', 'canonicalUrl',
+              'ogTitle', 'ogDescription', 'ogImageUrl',
+              'revision', 'wordCount', 'charCount', 'updatedAt'
+            ])
+          ) ||
+          (
+            canAuthorCms() &&
+            existing().ownerId == request.auth.uid &&
+            existing().status in ['draft', 'pending', 'rejected'] &&
+            incoming().status in ['draft', 'pending'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'contentHtml', 'excerpt', 'status',
+              'featuredMediaId', 'featuredImageUrl', 'categoryIds', 'tagNames',
+              'seoTitle', 'seoDescription', 'focusKeyword', 'canonicalUrl',
+              'ogTitle', 'ogDescription', 'ogImageUrl',
+              'revision', 'wordCount', 'charCount', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(articleId) && isVerified() && (
+        isCwmManager() ||
+        (canAuthorCms() && existing().ownerId == request.auth.uid && existing().status == 'draft')
+      );
+    }
+
+    // CMS Media Library Records (Subscribers blocked)
+    match /cms_media/{mediaId} {
+      allow get: if isValidId(mediaId) && isVerified() && (
+        existing().ownerId == request.auth.uid || isCmsReviewer()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCmsReviewer()
+      );
+
+      allow create: if isValidId(mediaId)
+        && isVerified()
+        && isValidCmsMedia(incoming(), mediaId)
+        && incoming().createdAt == request.time
+        && canAuthorCms();
+
+      allow update: if isValidId(mediaId)
+        && isVerified()
+        && isValidCmsMedia(incoming(), mediaId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().url == existing().url
+        && incoming().mimeType == existing().mimeType
+        && incoming().sizeBytes == existing().sizeBytes
+        && incoming().createdAt == existing().createdAt
+        && canAuthorCms()
+        && (existing().ownerId == request.auth.uid || isCmsReviewer())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'altText', 'caption', 'wpMediaId']);
+
+      allow delete: if isValidId(mediaId) && isVerified() && (
+        existing().ownerId == request.auth.uid || isCwmManager()
+      );
+    }
+
+    // CMS Editorial Notifications
+    match /cms_notifications/{notifId} {
+      allow get: if isValidId(notifId) && isVerified() && (
+        existing().recipientUid == request.auth.uid ||
+        (existing().targetRole == 'reviewer' && isCmsReviewer())
+      );
+
+      allow list: if isVerified() && (
+        resource.data.recipientUid == request.auth.uid ||
+        (resource.data.targetRole == 'reviewer' && isCmsReviewer())
+      );
+
+      allow create: if isValidId(notifId)
+        && isVerified()
+        && isValidCmsNotification(incoming(), notifId)
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && (
+          isCmsReviewer() ||
+          (incoming().targetRole == 'reviewer' && incoming().type == 'submitted') ||
+          (incoming().recipientUid == request.auth.uid && incoming().type == 'draft_reminder')
+        );
+
+      allow update: if isValidId(notifId)
+        && isVerified()
+        && isValidCmsNotification(incoming(), notifId)
+        && incoming().id == existing().id
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().targetRole == existing().targetRole
+        && incoming().type == existing().type
+        && incoming().articleId == existing().articleId
+        && incoming().articleTitle == existing().articleTitle
+        && incoming().message == existing().message
+        && incoming().createdAt == existing().createdAt
+        && (
+          existing().recipientUid == request.auth.uid ||
+          (existing().targetRole == 'reviewer' && isCmsReviewer())
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isValidId(notifId) && isCwmManager();
+    }
+
+    // Immutable CMS Audit Logs (Admin & CWM Manager Read-Only, Append-Only Create)
+    match /cms_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isCwmManager();
+      allow list: if isCwmManager();
+
+      allow create: if isValidId(logId)
+        && isVerified()
+        && isValidCmsAuditLog(incoming(), logId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

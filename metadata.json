@@ -1,0 +1,6 @@
+{
+  "name": "Shiva Blog",
+  "description": "Nepal education news, SEE & NEB results, Lok Sewa & banking vacancies, and career guidance powered by shivapaswan.com.np.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
